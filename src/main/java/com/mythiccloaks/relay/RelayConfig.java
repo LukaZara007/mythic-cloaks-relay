@@ -28,7 +28,9 @@ public record RelayConfig(String publicHost, String bind, int port, boolean trus
 				properties.load(reader);
 			}
 		}
-		String host = read(properties, "public-host", "").toLowerCase(Locale.ROOT);
+		// Render tells a service its own address, so nothing has to be set there.
+		String given = System.getenv("RENDER_EXTERNAL_HOSTNAME");
+		String host = read(properties, "public-host", given == null ? "" : given).toLowerCase(Locale.ROOT);
 		if (host.isEmpty() || host.contains("/") || host.contains(":")) {
 			throw new IOException("Set public-host in " + file.toAbsolutePath() + " to the relay's host name, for example cloaks.example.com");
 		}
