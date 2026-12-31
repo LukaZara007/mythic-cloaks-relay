@@ -37,7 +37,7 @@ public final class RelayServer extends WebSocketServer {
 	private static final Logger LOGGER = LoggerFactory.getLogger("Relay");
 	private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_]{1,16}");
 	private static final int POLICY = 1008, BUSY = 1013;
-	private static final long SIGN_IN_NANOS = TimeUnit.SECONDS.toNanos(20);
+	private static final long SIGN_IN_NANOS = TimeUnit.SECONDS.toNanos(45);
 
 	/** One connection. Guarded by the server's lock. */
 	private static final class Session {
@@ -88,7 +88,7 @@ public final class RelayServer extends WebSocketServer {
 		this.identity = new MojangIdentity(config.sessionServer());
 		setReuseAddr(true);
 		// Pings idle connections and drops the ones that stopped answering.
-		setConnectionLostTimeout(30);
+		setConnectionLostTimeout(15);
 	}
 
 	@Override
@@ -103,12 +103,27 @@ public final class RelayServer extends WebSocketServer {
 		super.stop(timeout);
 	}
 
+	/**
+	 * Some hosts put a proxy in front that keeps the closing signal to itself. So the player is also told in a normal
+	 * message, and the line is cut shortly after.
+	 */
+	private void end(WebSocket socket, int code, String why) {
+		if (!socket.isOpen()) {
+			return;
+		}
+		socket.send(RelayProtocol.refused(code == POLICY));
+		socket.close(code, why);
+		if (!timer.isShutdown()) {
+			timer.schedule(() -> socket.closeConnection(code, why), 3, TimeUnit.SECONDS);
+		}
+	}
+
 	private void dropUnfinished() {
 		synchronized (lock) {
 			long now = System.nanoTime();
 			for (Session session : List.copyOf(sessions.values())) {
 				if (session.id == null && now - session.opened > SIGN_IN_NANOS) {
-					session.socket.close(POLICY, "sign-in timed out");
+					end(session.socket, POLICY, "sign-in timed out");
 				}
 			}
 		}
@@ -120,7 +135,7 @@ public final class RelayServer extends WebSocketServer {
 		synchronized (lock) {
 			int open = perAddress.getOrDefault(address, 0);
 			if (sessions.size() >= config.maxConnections() || open >= config.maxPerAddress()) {
-				socket.close(BUSY, "full");
+				end(socket, BUSY, "full");
 				return;
 			}
 			perAddress.put(address, open + 1);
@@ -142,7 +157,7 @@ public final class RelayServer extends WebSocketServer {
 
 	@Override
 	public void onMessage(WebSocket socket, String message) {
-		socket.close(POLICY, "text is not used");
+		end(socket, POLICY, "text is not used");
 	}
 
 	@Override
@@ -153,7 +168,7 @@ public final class RelayServer extends WebSocketServer {
 				return;
 			}
 			if (!session.messages.allow()) {
-				socket.close(POLICY, "too many messages");
+				end(socket, POLICY, "too many messages");
 				return;
 			}
 			try {
@@ -183,7 +198,7 @@ public final class RelayServer extends WebSocketServer {
 					throw new BadMessage("unknown message");
 				}
 			} catch (BadMessage e) {
-				socket.close(POLICY, "bad message");
+				end(socket, POLICY, "bad message");
 			}
 		}
 	}
@@ -192,7 +207,7 @@ public final class RelayServer extends WebSocketServer {
 		if (type == RelayProtocol.HELLO && session.name == null) {
 			RelayProtocol.need(in, 1);
 			if (in.get() != RelayProtocol.VERSION) {
-				session.socket.close(POLICY, "different version");
+				end(session.socket, POLICY, "different version");
 				return;
 			}
 			session.clientNonce = RelayProtocol.readNonce(in);
@@ -210,9 +225,9 @@ public final class RelayServer extends WebSocketServer {
 			identity.verify(session.name, joinId).whenComplete((id, error) -> {
 				if (error != null) {
 					LOGGER.warn("Mojang's session service could not be reached");
-					session.socket.close(BUSY, "try again later");
+					end(session.socket, BUSY, "try again later");
 				} else if (id.isEmpty()) {
-					session.socket.close(POLICY, "account not confirmed");
+					end(session.socket, POLICY, "account not confirmed");
 				} else {
 					welcome(session, id.get());
 				}
@@ -231,7 +246,7 @@ public final class RelayServer extends WebSocketServer {
 			if (old != null) {
 				// The same account reconnected before its old connection was noticed as dead.
 				leave(old);
-				old.socket.close(1000, "signed in again");
+				end(old.socket, 1000, "signed in again");
 			}
 			session.id = id;
 			session.nameId = nameId(session.name);

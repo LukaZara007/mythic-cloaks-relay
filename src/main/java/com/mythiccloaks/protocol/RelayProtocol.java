@@ -36,6 +36,8 @@ public final class RelayProtocol {
 	public static final byte SHOW = 7;
 	/** Relay: forget someone. */
 	public static final byte CLEAR = 8;
+	/** Relay: this connection is ending. 1 means refused, 0 means try again later. */
+	public static final byte REFUSED = 9;
 
 	public static final int NONCE = 16, MAX_TRACKED = 128, STATE_BYTES = 18, MAX_MESSAGE = 2 + 16 * MAX_TRACKED;
 
@@ -60,6 +62,10 @@ public final class RelayProtocol {
 
 	public static ByteBuffer simple(byte type) {
 		return ByteBuffer.allocate(1).put(type).flip();
+	}
+
+	public static ByteBuffer refused(boolean forGood) {
+		return ByteBuffer.allocate(2).put(REFUSED).put((byte) (forGood ? 1 : 0)).flip();
 	}
 
 	public static ByteBuffer state(CosmeticState state) {
